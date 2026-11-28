@@ -1,0 +1,25 @@
+/* 입력창 오른쪽 켜기/끄기 버튼. 크기·정렬은 실리태번의 #rightSendForm > div 규칙을 그대로 따른다. */
+#rightSendForm > #autocopy_toggle {
+    order: 0;
+    opacity: 0.3;
+}
+
+#rightSendForm > #autocopy_toggle.autocopy-on {
+    opacity: 0.85;
+}
+
+@media (hover: hover) {
+    #rightSendForm > #autocopy_toggle:hover {
+        opacity: 1;
+    }
+}
+
+#rightSendForm > #autocopy_toggle.autocopy-flash {
+    animation: autocopy-pop 0.45s ease-out;
+}
+
+@keyframes autocopy-pop {
+    0% { transform: scale(1); }
+    35% { transform: scale(1.35); opacity: 1; }
+    100% { transform: scale(1); }
+}
