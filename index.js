@@ -2,7 +2,7 @@
 // 입력창 오른쪽 버튼 하나로 켜고 끈다.
 
 const MODULE = 'auto_copy';
-const VERSION = '0.1.0';
+const VERSION = '0.1.1';
 const DEFAULTS = { enabled: true };
 
 const ctx = () => SillyTavern.getContext();
@@ -60,6 +60,62 @@ async function copyNow(text, { quiet = false } = {}) {
     return false;
 }
 
+// ── 미리 걸어 두기 ─────────────────────────────────────────────
+// Safari 등은 "사용자가 누른 순간"에 시작한 복사만 허용한다.
+// 그래서 전송·재생성·스와이프를 누르는 순간 복사를 시작해 두고(내용은 Promise),
+// 답변이 완성되면 그 Promise에 글을 채워 넣는다.
+let armed = null;
+const ARM_TARGETS = '#send_but, #mes_continue, #option_regenerate, #option_continue, .swipe_right';
+
+function disarm() {
+    const a = armed;
+    if (!a) return;
+    armed = null;
+    clearTimeout(a.timer);
+    a.reject(new Error('autocopy: cancelled'));
+}
+
+function arm() {
+    if (!settings().enabled) return;
+    if (!window.ClipboardItem || !navigator.clipboard?.write) return;
+    disarm();
+    let resolve, reject;
+    const data = new Promise((res, rej) => { resolve = res; reject = rej; });
+    data.catch(() => { });
+    const a = { resolve, reject, started: false, result: null, timer: 0 };
+    try {
+        a.result = navigator.clipboard.write([new ClipboardItem({ 'text/plain': data })]).then(() => true, () => false);
+    } catch {
+        return;
+    }
+    // 눌렀는데 생성이 시작되지 않으면(이미 있는 스와이프 넘기기 등) 취소
+    a.timer = setTimeout(() => { if (armed === a && !a.started) disarm(); }, 4000);
+    // 생성이 끝났다는 신호 없이 멈춘 경우를 대비한 상한(10분)
+    setTimeout(() => { if (armed === a) disarm(); }, 600000);
+    armed = a;
+}
+
+function onGesture(e) {
+    if (e.type === 'keydown') {
+        if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+        if (e.target?.id !== 'send_textarea') return;
+    } else if (!e.target?.closest?.(ARM_TARGETS)) {
+        return;
+    }
+    arm();
+}
+
+function onGenerationStarted(type, _opts, dryRun) {
+    if (dryRun || type === 'quiet' || type === 'impersonate') return;
+    if (armed) armed.started = true;
+}
+
+function onGenerationEnded() {
+    // 답변 없이 끝난 경우(오류 등) 걸어 둔 복사를 정리
+    const a = armed;
+    if (a) setTimeout(() => { if (armed === a) disarm(); }, 1500);
+}
+
 async function onMessageReceived(id, type) {
     if (!settings().enabled) return;
     if (type === 'first_message') return;
@@ -68,11 +124,29 @@ async function onMessageReceived(id, type) {
     const text = String(msg.mes ?? '');
     if (!text.trim()) return;
 
+    // 1) 누를 때 걸어 둔 복사가 있으면 거기에 채운다
+    if (armed) {
+        const a = armed;
+        armed = null;
+        clearTimeout(a.timer);
+        a.resolve(new Blob([text], { type: 'text/plain' }));
+        if (await a.result) {
+            pending = null;
+            flash();
+            toastr.success('답변을 복사했어요', '', { timeOut: 1500 });
+            return;
+        }
+    }
+
+    // 2) 바로 복사
     if (await copyNow(text)) return;
 
-    // 브라우저가 막은 경우: 화면으로 돌아오면 다시 시도하고, 눌러서 복사할 알림도 띄운다
+    // 3) 브라우저가 막은 경우: 화면으로 돌아오면 다시 시도하고, 눌러서 복사할 알림도 띄운다
     pending = text;
-    toastr.warning('브라우저가 자동 복사를 막았어요. 여기를 누르면 복사돼요.', 'Auto Copy', {
+    const why = window.isSecureContext
+        ? '브라우저가 자동 복사를 막았어요.'
+        : 'http 주소로 접속 중이라 자동 복사가 안 돼요.';
+    toastr.warning(`${why} 여기를 누르면 복사돼요.`, 'Auto Copy', {
         timeOut: 8000,
         extendedTimeOut: 4000,
         onclick: () => { if (pending) copyNow(pending); },
@@ -107,7 +181,7 @@ function renderButton() {
 function toggle() {
     const s = settings();
     s.enabled = !s.enabled;
-    if (!s.enabled) pending = null;
+    if (!s.enabled) { pending = null; disarm(); }
     ctx().saveSettingsDebounced();
     renderButton();
     toastr.info(`자동 복사 ${s.enabled ? '켜짐' : '꺼짐'}`, '', { timeOut: 1200 });
@@ -139,7 +213,11 @@ jQuery(async () => {
     settings();
     addButton();
     c.eventSource.on(c.eventTypes.MESSAGE_RECEIVED, onMessageReceived);
+    c.eventSource.on(c.eventTypes.GENERATION_STARTED, onGenerationStarted);
+    c.eventSource.on(c.eventTypes.GENERATION_ENDED, onGenerationEnded);
+    document.addEventListener('click', onGesture, true);
+    document.addEventListener('keydown', onGesture, true);
     window.addEventListener('focus', retryPending);
     document.addEventListener('visibilitychange', retryPending);
-    globalThis.AutoCopy = { VERSION, settings, toggle, get pending() { return pending; } };
+    globalThis.AutoCopy = { VERSION, settings, toggle, arm, get pending() { return pending; }, get armed() { return !!armed; } };
 });
